@@ -20,19 +20,47 @@ const formatStarsCount = (count: number) => {
   return `⭐${(Math.round((count / 1000) * 10) / 10).toFixed(1)}k+️`;
 };
 
+const maxRetries = 5;
+
 const fetchJson = async <T>(
   url: string,
   init?: RequestInit,
 ): Promise<T> => {
-  const response = await fetch(url, init);
+  for (let attempt = 0; ; attempt++) {
+    let error: unknown;
 
-  if (!response.ok) {
-    throw new Error(
-      `Request to ${url} failed with ${response.status} ${response.statusText}`,
-    );
+    try {
+      const response = await fetch(url, init);
+      if (response.ok) {
+        return (await response.json()) as T;
+      }
+
+      error = new Error(
+        `Request to ${url} failed with ${response.status} ${response.statusText}`,
+      );
+      // GitHub reports rate limits as either 403 or 429
+      if (![403, 429].includes(response.status) && response.status < 500) {
+        attempt = maxRetries;
+      }
+    } catch (networkError) {
+      error = networkError;
+    }
+
+    if (attempt >= maxRetries) {
+      throw error;
+    }
+
+    const delayMs = 1000 * 2 ** attempt;
+    console.warn(`${error}. Retrying in ${delayMs / 1000}s`);
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
+};
 
-  return (await response.json()) as T;
+const fetchGitHubJson = <T>(path: string): Promise<T> => {
+  const token = process.env.GITHUB_TOKEN;
+  return fetchJson<T>(`https://api.github.com${path}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
 };
 
 const formatViewsCount = (count: number) => {
@@ -114,8 +142,8 @@ const updateTeletypeArticleViews = async (
 };
 
 const getMobxPrCount = async (): Promise<number> => {
-  const res = await fetchJson<{ total_count: number }>(
-    "https://api.github.com/search/issues?q=is:pr+is:closed+author:kubk+repo:mobxjs/mobx",
+  const res = await fetchGitHubJson<{ total_count: number }>(
+    "/search/issues?q=is:pr+is:closed+author:kubk+repo:mobxjs/mobx",
   );
   return res.total_count;
 };
@@ -162,9 +190,9 @@ const getRepositoriesAsString = async () => {
     contributedRepositories.map(async (repo) => {
       console.log("Processing GitHub repo:", repo.url);
       const [, repoName] = repo.url.split("/");
-      const result = await fetchJson<{
+      const result = await fetchGitHubJson<{
         stargazers_count: number;
-      }>(`https://api.github.com/repos/${repo.url}`);
+      }>(`/repos/${repo.url}`);
 
       return {
         ...repo,
